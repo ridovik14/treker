@@ -319,16 +319,17 @@ body.light .modal .box{background:#ffffff}
 <!-- модалка синхронизации -->
 <div class="modal" id="syncModal"><div class="box">
   <h2>☁️ Общая синхронизация</h2>
-  <p class="hint" style="margin:0 0 12px">Синхронизация включена <b>автоматически</b> — все, кто откроет эту ссылку, видят общие отметки.</p>
+  <p class="hint" style="margin:0 0 12px">Синхронизация <b>всегда включена</b> и работает <b>автоматически</b>: все, кто откроет эту ссылку, сразу видят общие отметки. Выключать или включать её вручную не нужно.</p>
   <div class="field"><label>База данных (обычно менять не нужно)</label><input type="text" id="syncUrlInput" class="syncinput" placeholder="https://ваш-проект-default-rtdb.firebaseio.com"></div>
   <div class="field"><label>Название комнаты (для разных команд)</label><input type="text" id="syncRoomInput" class="syncinput" placeholder="tracker"></div>
   <div class="foot" style="margin-top:6px"><button class="btn primary" id="syncEnableBtn">Сохранить</button><button class="btn" id="syncNowBtn">↻ Обновить сейчас</button><button class="btn" id="closeSync">Готово</button></div>
   <div class="hint" id="syncStatus">Статус: …</div>
   <div class="steps"><b>Как это работает:</b><br>
-  • База уже встроена — при открытии страницы синхронизация включается сама.<br>
-  • Все участники автоматически видят изменения друг друга (обновление каждые пару секунд).<br>
-  • Другую базу можно указать в поле выше (например, для отдельной команды).<br>
-  • Защита: в правилах Firebase задайте <code>{"rules":{".read":true,".write":true}}</code> (общий доступ по ссылке).</div>
+  • База уже встроена — синхронизация стартует сама при открытии страницы, без кнопок.<br>
+  • Каждое изменение (галочка, заметка, участник, задача) сразу отправляется в базу.<br>
+  • Остальные участники получают изменения автоматически в течение пары секунд.<br>
+  • Если интернет пропал — изменения сохранятся и отправятся, как только связь вернётся.<br>
+  • Поля выше нужны, только если захотите подключить другую базу или отдельную комнату для другой команды.</div>
 </div></div>
 
 <!-- модалка настроек -->
@@ -378,7 +379,7 @@ function load(){
   try{var raw=localStorage.getItem(APP_KEY); if(raw){var s=JSON.parse(raw);
     if(s&&s.tasks){
       if(!s.users||!s.users.length){var oc=s.checks||{};s.users=[{id:'u1',name:'Участник 1',color:'#7c5cff'}];s.checks={'u1':oc};s.activeUser='u1';}
-      if(!s.notes)s.notes={}; if(!s.activity)s.activity=[];
+      if(!s.notes)s.notes={}; if(!s.activity)s.activity=[]; s.activity.forEach(function(a){ if(a&&a.t&&!a.id)a.id=String(a.t); });
       if(!s.settings)s.settings={goalPct:80,start:'2026-12',months:12};
       return s;
     }
@@ -386,6 +387,7 @@ function load(){
   return freshState();
 }
 var state=load();
+cleanChecks();
 var months=buildMonths();
 var currentUserId=(state.activeUser&&state.users.some(function(u){return u.id===state.activeUser;}))?state.activeUser:state.users[0].id;
 var currentView='tracker';
@@ -400,33 +402,125 @@ var DEFAULT_DB='https://rido-98649-default-rtdb.firebaseio.com';
 function paramDb(){ try{ return (new URLSearchParams(location.search).get('db')||'').trim(); }catch(e){ return ''; } }
 var syncUrl=paramDb()||localStorage.getItem(SYNC_KEY)||DEFAULT_DB;
 var syncRoom=localStorage.getItem(ROOM_KEY)||'tracker';
-var pollTimer=null, pushTimer=null, lastSyncAt=0;
+var pollTimer=null, pushTimer=null, lastSyncAt=0, syncBusy=false;
+var syncQueue={}; // путь -> значение (true / null / строка / массив / объект)
 function normUrl(u){return String(u||'').trim().replace(/\/+$/,'');}
-function roomKey(){return encodeURIComponent(syncRoom||'treker');}
-function toSyncState(){return{tasks:state.tasks,users:state.users,checks:state.checks,notes:state.notes,activity:state.activity,settings:state.settings};}
-function applyRemote(s){ if(!s)return;
-  if(s.tasks)state.tasks=s.tasks; if(s.users&&s.users.length)state.users=s.users; if(s.checks)state.checks=s.checks;
-  if(s.notes)state.notes=s.notes; if(s.activity)state.activity=s.activity; if(s.settings)state.settings=s.settings;
+function roomKey(){return encodeURIComponent(syncRoom||'tracker');}
+function syncPath(){return normUrl(syncUrl)+'/'+roomKey()+'.json';}
+function toSyncState(){return{tasks:state.tasks,users:state.users,checks:state.checks,notes:state.notes,activity:state.activity.slice(0,150),settings:state.settings};}
+function stable(v){ if(v===null||typeof v!=='object')return JSON.stringify(v);
+  if(Array.isArray(v))return '['+v.map(stable).join(',')+']';
+  var ks=Object.keys(v).sort(),out=[]; for(var i=0;i<ks.length;i++){ if(v[ks[i]]===undefined)continue; out.push(JSON.stringify(ks[i])+':'+stable(v[ks[i]])); } return '{'+out.join(',')+'}'; }
+function cleanChecks(){ var c=state.checks||{}; for(var u in c){ var bm=c[u]||{}; for(var mk in bm){ var bt=bm[mk]||{}; for(var t in bt){ var bd=bt[t]||{},any=false; for(var d in bd){ if(bd[d])any=true; else delete bd[d]; } if(!any)delete bt[t]; } if(!Object.keys(bt).length)delete bm[mk]; } if(!Object.keys(bm).length)delete c[u]; } state.checks=c; }
+function sortAct(arr){ arr.sort(function(x,y){ return (y.t||0)-(x.t||0)||(String(x.id)<String(y.id)?-1:String(x.id)>String(y.id)?1:0); }); return arr; }
+function normalizeRemote(r){
+  if(!r||typeof r!=='object')return null;
+  var out={}; out.tasks=Array.isArray(r.tasks)?r.tasks:[]; out.users=Array.isArray(r.users)?r.users:[];
+  out.checks=(r.checks&&typeof r.checks==='object')?r.checks:{};
+  out.notes=(r.notes&&typeof r.notes==='object')?r.notes:{};
+  out.settings=(r.settings&&typeof r.settings==='object')?r.settings:null;
+  var a=r.activity,arr=[];
+  if(Array.isArray(a)){ a.forEach(function(x){ if(x&&x.t)arr.push({id:x.id||String(x.t),t:x.t,u:x.u,msg:x.msg}); }); }
+  else if(a&&typeof a==='object'){ for(var k in a){ var v=a[k]; if(v&&v.t)arr.push({id:v.id||k,t:v.t,u:v.u,msg:v.msg}); } }
+  out.activity=sortAct(arr).slice(0,150);
+  return out;
+}
+function applyRemote(s){
+  var n=normalizeRemote(s); if(!n||!n.users.length)return;
+  state.tasks=n.tasks; state.users=n.users; state.checks=n.checks; state.notes=n.notes; state.activity=n.activity;
+  if(n.settings)state.settings=n.settings;
+  if(!state.settings)state.settings={goalPct:80,start:'2026-12',months:12};
+  cleanChecks();
   if(!(state.activeUser&&state.users.some(function(u){return u.id===state.activeUser;})))state.activeUser=state.users[0].id;
   currentUserId=state.activeUser; months=buildMonths();
   try{localStorage.setItem(APP_KEY,JSON.stringify(state));}catch(e){}
   render();
 }
-function syncPath(){return normUrl(syncUrl)+'/'+roomKey()+'.json';}
 function fetchState(){return fetch(syncPath(),{cache:'no-store'}).then(function(r){return r.ok?r.json():null;}).catch(function(){return null;});}
-function pushState(){return fetch(syncPath(),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(toSyncState())}).then(function(){lastSyncAt=Date.now();updateSyncUI();}).catch(function(){});}
-function pollOnce(){ if(!syncUrl)return; fetchState().then(function(remote){ if(remote&&JSON.stringify(remote)!==JSON.stringify(toSyncState())){applyRemote(remote);} }); }
-function stopSync(){ if(pollTimer){clearInterval(pollTimer);pollTimer=null;} if(pushTimer){clearTimeout(pushTimer);pushTimer=null;} }
-function startSync(){ stopSync(); if(!syncUrl){updateSyncUI();return;}
-  fetchState().then(function(remote){ if(remote&&JSON.stringify(remote)!==JSON.stringify(toSyncState())){applyRemote(remote);} else if(!remote){pushState();} });
-  pollTimer=setInterval(pollOnce,2500); updateSyncUI();
+function queueOp(path,val){
+  syncQueue[path]=val;
+  if(pushTimer)clearTimeout(pushTimer);
+  pushTimer=setTimeout(flushSync,250);
+  updateSyncUI();
 }
-function updateSyncUI(){ var on=!!syncUrl;
+function flushSync(){
+  pushTimer=null;
+  if(!syncUrl)return;
+  var keys=Object.keys(syncQueue); if(!keys.length)return;
+  if(syncBusy){ pushTimer=setTimeout(flushSync,120); return; }
+  syncBusy=true; updateSyncUI();
+  var batch={}; for(var i=0;i<keys.length;i++){ batch[keys[i]]=syncQueue[keys[i]]; delete syncQueue[keys[i]]; }
+  fetch(syncPath(),{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(batch)})
+    .then(function(r){ if(!r.ok)throw new Error('HTTP '+r.status); syncBusy=false; lastSyncAt=Date.now(); updateSyncUI();
+      if(Object.keys(syncQueue).length){ if(pushTimer)clearTimeout(pushTimer); pushTimer=setTimeout(flushSync,150); } })
+    .catch(function(){ for(var k in batch){ if(!(k in syncQueue))syncQueue[k]=batch[k]; } syncBusy=false; updateSyncUI();
+      if(pushTimer)clearTimeout(pushTimer); pushTimer=setTimeout(flushSync,1500); });
+}
+function fullRemote(){ cleanChecks(); var s=toSyncState(),act={};
+  (s.activity||[]).forEach(function(a){ if(!a.id)a.id=String(a.t); act[a.id]=a; });
+  s.activity=act; return s; }
+function pushFull(){
+  if(!syncUrl)return;
+  syncQueue={}; if(pushTimer){clearTimeout(pushTimer);pushTimer=null;}
+  if(syncBusy){ pushTimer=setTimeout(pushFull,300); return; }
+  syncBusy=true; updateSyncUI();
+  fetch(syncPath(),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(fullRemote())})
+    .then(function(r){ if(!r.ok)throw new Error('HTTP '+r.status); syncBusy=false; lastSyncAt=Date.now(); updateSyncUI(); })
+    .catch(function(){ syncBusy=false; updateSyncUI(); pushTimer=setTimeout(pushFull,1500); });
+}
+function busyEditing(){ if(dragMode)return true;
+  if(document.querySelector('.modal.open'))return true;
+  var ae=document.activeElement; if(ae&&(ae.tagName==='INPUT'||ae.tagName==='TEXTAREA'||ae.tagName==='SELECT'))return true;
+  return false; }
+function pollOnce(manual){
+  if(!syncUrl)return;
+  if(syncBusy||Object.keys(syncQueue).length)return;
+  if(!manual&&busyEditing())return;
+  fetchState().then(function(remote){
+    if(!remote||syncBusy||Object.keys(syncQueue).length)return;
+    if(!manual&&busyEditing())return;
+    lastSyncAt=Date.now(); updateSyncUI();
+    if(remote.users&&remote.users.length&&stable(normalizeRemote(remote))!==stable(toSyncState()))applyRemote(remote);
+  });
+}
+function stopSync(){ if(pollTimer){clearInterval(pollTimer);pollTimer=null;} if(pushTimer){clearTimeout(pushTimer);pushTimer=null;} }
+function startSync(){
+  stopSync(); if(!syncUrl){updateSyncUI();return;}
+  syncQueue={}; syncBusy=false; lastSyncAt=0; updateSyncUI();
+  fetchState().then(function(remote){
+    if(remote&&remote.users&&remote.users.length){ applyRemote(remote); lastSyncAt=Date.now(); updateSyncUI(); }
+    else{ pushFull(); }
+  });
+  pollTimer=setInterval(function(){pollOnce(false);},2500);
+}
+function updateSyncUI(){
+  var on=!!syncUrl;
   var b=document.getElementById('syncBadge'); if(b){b.textContent=on?'☁️ синхронизация вкл':'☁️ синхронизация выкл';b.className='syncbadge'+(on?' on':'');}
-  var i=document.getElementById('syncUrlInput'); if(i)i.value=syncUrl;
-  var r=document.getElementById('syncRoomInput'); if(r)r.value=syncRoom;
+  var i=document.getElementById('syncUrlInput'); if(i&&document.activeElement!==i)i.value=syncUrl;
+  var r=document.getElementById('syncRoomInput'); if(r&&document.activeElement!==r)r.value=syncRoom;
   var s=document.getElementById('syncStatus');
-  if(s){ var t='активна · комната «'+syncRoom+'» · '+(lastSyncAt?('обновлено '+Math.round((Date.now()-lastSyncAt)/1000)+' с назад'):'подключение…'); s.textContent='Статус: '+t; }
+  if(s){ var t;
+    if(!on)t='выключена';
+    else if(syncBusy||Object.keys(syncQueue).length)t='активна · комната «'+syncRoom+'» · синхронизация…';
+    else if(!lastSyncAt)t='активна · комната «'+syncRoom+'» · подключение…';
+    else{ var sec=Math.round((Date.now()-lastSyncAt)/1000); t='активна · комната «'+syncRoom+'» · '+(sec<5?'синхронизировано только что':'обновлено '+sec+' с назад'); }
+    s.textContent='Статус: '+t; }
+}
+function setCheck(uid,mk,tid,day,val){
+  if(val){
+    if(!state.checks[uid])state.checks[uid]={};
+    if(!state.checks[uid][mk])state.checks[uid][mk]={};
+    if(!state.checks[uid][mk][tid])state.checks[uid][mk][tid]={};
+    state.checks[uid][mk][tid][day]=true;
+  }else{
+    if(state.checks[uid]&&state.checks[uid][mk]&&state.checks[uid][mk][tid]){
+      delete state.checks[uid][mk][tid][day];
+      if(!Object.keys(state.checks[uid][mk][tid]).length)delete state.checks[uid][mk][tid];
+      if(!Object.keys(state.checks[uid][mk]).length)delete state.checks[uid][mk];
+      if(!Object.keys(state.checks[uid]).length)delete state.checks[uid];
+    }
+  }
+  queueOp('checks/'+uid+'/'+mk+'/'+tid+'/'+day,val?true:null);
 }
 
 // ----- месяцы -----
@@ -459,11 +553,8 @@ function dayPct(userId,monthKey,day){ if(!state.tasks.length)return 0; var d=0; 
 function dayDone(userId,monthKey,day){ if(!state.tasks.length)return false; for(var i=0;i<state.tasks.length;i++)if(!isChecked(userId,monthKey,state.tasks[i].id,day))return false; return true; }
 
 function toggle(userId,monthKey,taskId,day){
-  if(!state.checks[userId])state.checks[userId]={};
-  if(!state.checks[userId][monthKey])state.checks[userId][monthKey]={};
-  if(!state.checks[userId][monthKey][taskId])state.checks[userId][monthKey][taskId]={};
-  var v=state.checks[userId][monthKey][taskId][day]=!state.checks[userId][monthKey][taskId][day];
-  if(!v)delete state.checks[userId][monthKey][taskId][day];
+  var v=!isChecked(userId,monthKey,taskId,day);
+  setCheck(userId,monthKey,taskId,day,v);
   var full=dayDone(userId,monthKey,day);
   log(userId,(v?'✅ отметил(а)':'↩️ снял(а)')+' «'+taskName(taskId)+'» · '+dayLabel(curMonth(),day));
   save(); render();
@@ -471,7 +562,13 @@ function toggle(userId,monthKey,taskId,day){
 }
 function taskName(id){for(var i=0;i<state.tasks.length;i++)if(state.tasks[i].id===id)return state.tasks[i].name;return id;}
 function userName(id){for(var i=0;i<state.users.length;i++)if(state.users[i].id===id)return state.users[i].name;return id;}
-function log(userId,msg){ state.activity.unshift({t:Date.now(),u:userName(userId),msg:msg}); if(state.activity.length>150)state.activity.length=150; }
+function log(userId,msg){
+  var t=Date.now(), id=t.toString(36)+Math.floor(Math.random()*46656).toString(36);
+  var entry={id:id,t:t,u:userName(userId),msg:msg};
+  state.activity.unshift(entry);
+  state.activity=sortAct(state.activity).slice(0,150);
+  queueOp('activity/'+id,entry);
+}
 
 function userMonthStats(userId,m){var total=state.tasks.length*m.days,done=0;var u=state.checks[userId]||{};var mm=u[m.key]||{};
   for(var i=0;i<state.tasks.length;i++){var t=mm[state.tasks[i].id]||{};for(var d in t)if(t[d])done++;}
@@ -485,14 +582,22 @@ function streakCount(userId){var today=new Date();today.setHours(0,0,0,0);var be
 
 // ----- заметки -----
 function getNote(userId,monthKey,day){var u=state.notes[userId];if(!u)return '';var m=u[monthKey];if(!m)return '';return m[day]||'';}
-function setNote(userId,monthKey,day,text){ if(!state.notes[userId])state.notes[userId]={}; if(!state.notes[userId][monthKey])state.notes[userId][monthKey]={};
-  if(text)state.notes[userId][monthKey][day]=text; else delete state.notes[userId][monthKey][day];
+function setNote(userId,monthKey,day,text){
+  if(text){
+    if(!state.notes[userId])state.notes[userId]={};
+    if(!state.notes[userId][monthKey])state.notes[userId][monthKey]={};
+    state.notes[userId][monthKey][day]=text;
+  }else if(state.notes[userId]&&state.notes[userId][monthKey]){
+    delete state.notes[userId][monthKey][day];
+    if(!Object.keys(state.notes[userId][monthKey]).length)delete state.notes[userId][monthKey];
+    if(!Object.keys(state.notes[userId]).length)delete state.notes[userId];
+  }
+  queueOp('notes/'+userId+'/'+monthKey+'/'+day,text||null);
   log(userId,(text?'📝 добавил(а) заметку':'🗑 удалил(а) заметку')+' · '+dayLabel(curMonth(),day));
   save(); render(); }
 
 // ----- сохранение -----
-function save(){ try{localStorage.setItem(APP_KEY,JSON.stringify(state));}catch(e){}
-  if(syncUrl){ if(pushTimer)clearTimeout(pushTimer); pushTimer=setTimeout(pushState,400); } }
+function save(){ try{localStorage.setItem(APP_KEY,JSON.stringify(state));}catch(e){} }
 
 // ----- рендер -----
 function render(){ renderToday(); renderUsers(); renderSelect(); renderOverview(); renderGrid(); renderTeam(); renderSummary(); renderRing(); renderStreak(); renderLeaderboard(); renderTrend(); renderWeekday(); renderBadges(); renderHeatmap(); }
@@ -607,7 +712,7 @@ function confetti(){var colors=['#7c5cff','#22d3ee','#34d399','#fbbf24','#ff6b6b
   for(var i=0;i<60;i++){var c=document.createElement('div');c.className='confetti';c.style.left=(Math.random()*100)+'vw';c.style.background=colors[Math.floor(Math.random()*colors.length)];c.style.animationDuration=(1.4+Math.random()*1.4)+'s';c.style.animationDelay=(Math.random()*0.35)+'s';c.style.transform='rotate('+(Math.random()*360)+'deg)';c.style.width=(6+Math.random()*7)+'px';c.style.height=(6+Math.random()*7)+'px';body.appendChild(c);(function(el){setTimeout(function(){el.remove();},3200);})(c);}}
 
 // ----- участники -----
-function addUser(name,color){var n=name||('Участник '+(state.users.length+1));var c=color||USER_COLORS[state.users.length%USER_COLORS.length];var id=uid();state.users.push({id:id,name:n,color:c});state.checks[id]={};log(id,'👥 добавлен участник «'+n+'»');return id;}
+function addUser(name,color){var n=name||('Участник '+(state.users.length+1));var c=color||USER_COLORS[state.users.length%USER_COLORS.length];var id=uid();state.users.push({id:id,name:n,color:c});log(id,'👥 добавлен участник «'+n+'»');queueOp('users',state.users);return id;}
 
 // ----- события: вкладки -----
 document.querySelectorAll('.tab').forEach(function(tb){tb.addEventListener('click',function(){currentView=tb.getAttribute('data-view');
@@ -627,24 +732,22 @@ gridEl.addEventListener('pointerdown',function(e){
   applyDrag(cell);
 });
 gridEl.addEventListener('pointermove',function(e){ if(!dragMode) return; var cell=e.target.closest('td.cell'); if(cell) applyDrag(cell); });
-gridEl.addEventListener('pointerup',function(){
-  if(dragMode){
-    if(dragCount>0){ log(currentUserId,(dragMode.val?'✅ отметил(а)':'↩️ снял(а)')+' «'+taskName(dragMode.task)+'» · '+dragCount+' дн.'); save(); render(); }
-    if(dragMode.val && dragLastDay && dayDone(currentUserId,currentKey,dragLastDay)){ confetti(); }
+function endDrag(allowConfetti){
+  if(dragMode&&dragCount>0){
+    log(currentUserId,(dragMode.val?'✅ отметил(а)':'↩️ снял(а)')+' «'+taskName(dragMode.task)+'» · '+dragCount+' дн.');
+    save(); render();
+    if(allowConfetti&&dragMode.val&&dragLastDay&&dayDone(currentUserId,currentKey,dragLastDay)){ confetti(); }
   }
   dragMode=null;
-});
-gridEl.addEventListener('pointercancel',function(){ dragMode=null; });
+}
+gridEl.addEventListener('pointerup',function(){ endDrag(true); });
+gridEl.addEventListener('pointercancel',function(){ endDrag(false); });
 function applyDrag(cell){
   if(!dragMode) return;
   var task=dragMode.task, day=parseInt(cell.getAttribute('data-day'),10);
   var cur=cell.classList.contains('checked');
   if(cur!==dragMode.val){
-    if(!state.checks[currentUserId]) state.checks[currentUserId]={};
-    if(!state.checks[currentUserId][currentKey]) state.checks[currentUserId][currentKey]={};
-    if(!state.checks[currentUserId][currentKey][task]) state.checks[currentUserId][currentKey][task]={};
-    if(dragMode.val) state.checks[currentUserId][currentKey][task][day]=true;
-    else delete state.checks[currentUserId][currentKey][task][day];
+    setCheck(currentUserId,currentKey,task,day,dragMode.val);
     cell.classList.toggle('checked', dragMode.val);
     dragCount++; dragLastDay=day;
   }
@@ -672,15 +775,15 @@ document.getElementById('addUserChip').addEventListener('click',function(){var i
 // ----- события: задачи -----
 document.getElementById('editBtn').addEventListener('click',openSettings);
 document.getElementById('closeSettings').addEventListener('click',closeSettings);
-document.getElementById('addTaskBtn').addEventListener('click',function(){state.tasks.push({id:tid(),name:'Новая задача',color:'#'+Math.floor(Math.random()*0xffffff).toString(16).padStart(6,'0')});save();renderSettings();render();});
+document.getElementById('addTaskBtn').addEventListener('click',function(){state.tasks.push({id:tid(),name:'Новая задача',color:'#'+Math.floor(Math.random()*0xffffff).toString(16).padStart(6,'0')});queueOp('tasks',state.tasks);save();renderSettings();render();});
 function openSettings(){renderSettings();document.getElementById('settingsModal').classList.add('open');}
 function closeSettings(){document.getElementById('settingsModal').classList.remove('open');}
 function renderSettings(){var list=document.getElementById('taskList');var html='';
   state.tasks.forEach(function(t,i){html+='<div class="row"><input type="color" value="'+t.color+'" data-i="'+i+'" class="cinput"><input type="text" value="'+esc(t.name)+'" data-i="'+i+'" class="ninput"><button class="del" data-i="'+i+'" title="Удалить">🗑</button></div>';});
   list.innerHTML=html;
-  Array.prototype.forEach.call(list.querySelectorAll('.ninput'),function(inp){inp.addEventListener('input',function(){state.tasks[+inp.getAttribute('data-i')].name=inp.value||'Без названия';save();render();});});
-  Array.prototype.forEach.call(list.querySelectorAll('.cinput'),function(inp){inp.addEventListener('input',function(){state.tasks[+inp.getAttribute('data-i')].color=inp.value;save();render();});});
-  Array.prototype.forEach.call(list.querySelectorAll('.del'),function(btn){btn.addEventListener('click',function(){var i=+btn.getAttribute('data-i');var id=state.tasks[i].id;state.tasks.splice(i,1);for(var u in state.checks){var c=state.checks[u];for(var k in c){delete c[k][id];}}save();renderSettings();render();});});
+  Array.prototype.forEach.call(list.querySelectorAll('.ninput'),function(inp){inp.addEventListener('input',function(){state.tasks[+inp.getAttribute('data-i')].name=inp.value||'Без названия';queueOp('tasks',state.tasks);save();render();});});
+  Array.prototype.forEach.call(list.querySelectorAll('.cinput'),function(inp){inp.addEventListener('input',function(){state.tasks[+inp.getAttribute('data-i')].color=inp.value;queueOp('tasks',state.tasks);save();render();});});
+  Array.prototype.forEach.call(list.querySelectorAll('.del'),function(btn){btn.addEventListener('click',function(){var i=+btn.getAttribute('data-i');var id=state.tasks[i].id;state.tasks.splice(i,1);for(var u in state.checks){var c=state.checks[u];for(var k in c){delete c[k][id];}}cleanChecks();queueOp('tasks',state.tasks);queueOp('checks',state.checks);save();renderSettings();render();});});
 }
 
 // ----- события: участники (модалка) -----
@@ -692,9 +795,9 @@ function closeUsers(){document.getElementById('usersModal').classList.remove('op
 function renderUserList(){var list=document.getElementById('userList');var html='';
   state.users.forEach(function(u,i){html+='<div class="row"><input type="color" value="'+u.color+'" data-i="'+i+'" class="cinput"><input type="text" value="'+esc(u.name)+'" data-i="'+i+'" class="ninput">'+(state.users.length>1?'<button class="del" data-i="'+i+'" title="Удалить">🗑</button>':'')+'</div>';});
   list.innerHTML=html;
-  Array.prototype.forEach.call(list.querySelectorAll('.ninput'),function(inp){inp.addEventListener('input',function(){state.users[+inp.getAttribute('data-i')].name=inp.value||'Участник';save();render();});});
-  Array.prototype.forEach.call(list.querySelectorAll('.cinput'),function(inp){inp.addEventListener('input',function(){state.users[+inp.getAttribute('data-i')].color=inp.value;save();render();});});
-  Array.prototype.forEach.call(list.querySelectorAll('.del'),function(btn){btn.addEventListener('click',function(){var i=+btn.getAttribute('data-i');var id=state.users[i].id;if(state.users.length<=1)return;state.users.splice(i,1);delete state.checks[id];delete state.notes[id];if(currentUserId===id){currentUserId=state.users[0].id;state.activeUser=currentUserId;}save();render();renderUserList();});});
+  Array.prototype.forEach.call(list.querySelectorAll('.ninput'),function(inp){inp.addEventListener('input',function(){state.users[+inp.getAttribute('data-i')].name=inp.value||'Участник';queueOp('users',state.users);save();render();});});
+  Array.prototype.forEach.call(list.querySelectorAll('.cinput'),function(inp){inp.addEventListener('input',function(){state.users[+inp.getAttribute('data-i')].color=inp.value;queueOp('users',state.users);save();render();});});
+  Array.prototype.forEach.call(list.querySelectorAll('.del'),function(btn){btn.addEventListener('click',function(){var i=+btn.getAttribute('data-i');var id=state.users[i].id;if(state.users.length<=1)return;state.users.splice(i,1);delete state.checks[id];delete state.notes[id];if(currentUserId===id){currentUserId=state.users[0].id;state.activeUser=currentUserId;}queueOp('users',state.users);queueOp('checks',state.checks);queueOp('notes',state.notes);save();render();renderUserList();});});
 }
 
 // ----- события: экспорт/импорт -----
@@ -710,7 +813,7 @@ function exportCsv(){var rows=[['Дата','Участник','Задача','В
 document.getElementById('importBtn').addEventListener('click',function(){document.getElementById('importText').value='';document.getElementById('importModal').classList.add('open');});
 document.getElementById('closeImport').addEventListener('click',function(){document.getElementById('importModal').classList.remove('open');});
 document.getElementById('doImport').addEventListener('click',function(){try{var s=JSON.parse(document.getElementById('importText').value);
-  if(s&&s.tasks&&s.users&&s.checks){state=s;if(!state.notes)state.notes={};if(!state.activity)state.activity=[];if(!state.settings)state.settings={goalPct:80,start:'2026-12',months:12};months=buildMonths();currentUserId=(state.activeUser&&state.users.some(function(u){return u.id===state.activeUser;}))?state.activeUser:state.users[0].id;save();render();document.getElementById('importModal').classList.remove('open');}
+  if(s&&s.tasks&&s.users&&s.checks){state=s;if(!state.notes)state.notes={};if(!state.activity)state.activity=[];state.activity.forEach(function(a){if(a&&a.t&&!a.id)a.id=String(a.t);});if(!state.settings)state.settings={goalPct:80,start:'2026-12',months:12};cleanChecks();months=buildMonths();currentUserId=(state.activeUser&&state.users.some(function(u){return u.id===state.activeUser;}))?state.activeUser:state.users[0].id;save();pushFull();render();document.getElementById('importModal').classList.remove('open');}
   else alert('Неверный формат данных');}catch(e){alert('Не удалось разобрать JSON');}});
 
 // ----- события: синхронизация -----
@@ -725,7 +828,7 @@ document.getElementById('syncEnableBtn').addEventListener('click',function(){
   localStorage.setItem(ROOM_KEY,syncRoom);
   startSync();document.getElementById('syncModal').classList.remove('open');
 });
-document.getElementById('syncNowBtn').addEventListener('click',function(){pollOnce();});
+document.getElementById('syncNowBtn').addEventListener('click',function(){pollOnce(true);});
 
 // ----- события: настройки -----
 document.getElementById('settingsBtn').addEventListener('click',function(){openCfg();});
@@ -735,6 +838,7 @@ document.getElementById('cfgSave').addEventListener('click',function(){
   var y=document.getElementById('cfgStartY').value; var m=document.getElementById('cfgStartM').value;
   var cnt=parseInt(document.getElementById('cfgMonths').value,10); if(!cnt||cnt<1)cnt=12;
   state.settings={goalPct:goal,start:y+'-'+String(parseInt(m,10)+1).padStart(2,'0'),months:Math.min(60,cnt)};
+  queueOp('settings',state.settings);
   months=buildMonths(); save(); render(); document.getElementById('cfgModal').classList.remove('open');
 });
 function openCfg(){ var s=state.settings||{goalPct:80,start:'2026-12',months:12};
@@ -770,6 +874,8 @@ document.querySelectorAll('.modal').forEach(function(m){m.addEventListener('clic
 applyTheme();
 updateSyncUI();
 startSync();
+window.addEventListener('online',function(){ if(Object.keys(syncQueue).length){ if(pushTimer)clearTimeout(pushTimer); flushSync(); } pollOnce(false); });
+document.addEventListener('visibilitychange',function(){ if(!document.hidden)pollOnce(false); });
 render();
 })();
 </script>
