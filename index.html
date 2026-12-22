@@ -319,16 +319,16 @@ body.light .modal .box{background:#ffffff}
 <!-- модалка синхронизации -->
 <div class="modal" id="syncModal"><div class="box">
   <h2>☁️ Общая синхронизация</h2>
-  <p class="hint" style="margin:0 0 12px">Чтобы все участники видели одни и те же отметки, подключите бесплатную базу Firebase Realtime Database.</p>
-  <div class="field"><label>URL базы данных</label><input type="text" id="syncUrlInput" class="syncinput" placeholder="https://ваш-проект-default-rtdb.firebaseio.com"></div>
+  <p class="hint" style="margin:0 0 12px">Синхронизация включена <b>автоматически</b> — все, кто откроет эту ссылку, видят общие отметки.</p>
+  <div class="field"><label>База данных (обычно менять не нужно)</label><input type="text" id="syncUrlInput" class="syncinput" placeholder="https://ваш-проект-default-rtdb.firebaseio.com"></div>
   <div class="field"><label>Название комнаты (для разных команд)</label><input type="text" id="syncRoomInput" class="syncinput" placeholder="treker"></div>
-  <div class="foot" style="margin-top:6px"><button class="btn primary" id="syncEnableBtn">Включить</button><button class="btn" id="syncDisableBtn">Отключить</button><button class="btn" id="syncNowBtn">↻ Обновить сейчас</button><button class="btn" id="closeSync">Готово</button></div>
-  <div class="hint" id="syncStatus">Статус: выключена</div>
-  <div class="steps"><b>Как подключить (один раз, ~3 минуты):</b><br>
-  1. Откройте <b>console.firebase.google.com</b> → «Создать проект» (бесплатно).<br>
-  2. Слева: <b>Realtime Database</b> → «Создать базу данных» (тестовый режим).<br>
-  3. Скопируйте URL вида <code>https://ПРОЕКТ-default-rtdb.firebaseio.com</code> и вставьте выше.<br>
-  <br>Защита базы: в правилах Firebase замените на <code>{"rules":{".read":true,".write":true}}</code> (общий доступ по ссылке).</div>
+  <div class="foot" style="margin-top:6px"><button class="btn primary" id="syncEnableBtn">Сохранить</button><button class="btn" id="syncNowBtn">↻ Обновить сейчас</button><button class="btn" id="closeSync">Готово</button></div>
+  <div class="hint" id="syncStatus">Статус: …</div>
+  <div class="steps"><b>Как это работает:</b><br>
+  • База уже встроена — при открытии страницы синхронизация включается сама.<br>
+  • Все участники автоматически видят изменения друг друга (обновление каждые пару секунд).<br>
+  • Другую базу можно указать в поле выше (например, для отдельной команды).<br>
+  • Защита: в правилах Firebase задайте <code>{"rules":{".read":true,".write":true}}</code> (общий доступ по ссылке).</div>
 </div></div>
 
 <!-- модалка настроек -->
@@ -395,8 +395,10 @@ var noteDay=null, noteMonth=null;
 var theme=localStorage.getItem(THEME_KEY)||'dark';
 function applyTheme(){ document.body.classList.toggle('light', theme==='light'); var mt=document.querySelector('meta[name=theme-color]'); if(mt)mt.setAttribute('content', theme==='light'?'#f4f6fb':'#0b0f1a'); }
 
-// ----- синхронизация -----
-var syncUrl=localStorage.getItem(SYNC_KEY)||'';
+// ----- синхронизация (всегда включена, автоматическая) -----
+var DEFAULT_DB='https://rido-98649-default-rtdb.firebaseio.com';
+function paramDb(){ try{ return (new URLSearchParams(location.search).get('db')||'').trim(); }catch(e){ return ''; } }
+var syncUrl=paramDb()||localStorage.getItem(SYNC_KEY)||DEFAULT_DB;
 var syncRoom=localStorage.getItem(ROOM_KEY)||'treker';
 var pollTimer=null, pushTimer=null, lastSyncAt=0;
 function normUrl(u){return String(u||'').trim().replace(/\/+$/,'');}
@@ -424,7 +426,7 @@ function updateSyncUI(){ var on=!!syncUrl;
   var i=document.getElementById('syncUrlInput'); if(i)i.value=syncUrl;
   var r=document.getElementById('syncRoomInput'); if(r)r.value=syncRoom;
   var s=document.getElementById('syncStatus');
-  if(s){ var t=on?('активна · комната «'+syncRoom+'» · '+(lastSyncAt?('обновлено '+Math.round((Date.now()-lastSyncAt)/1000)+' с назад'):'ждём данные')):'выключена — у каждого участника свои локальные данные.'; s.textContent='Статус: '+t; }
+  if(s){ var t='активна · комната «'+syncRoom+'» · '+(lastSyncAt?('обновлено '+Math.round((Date.now()-lastSyncAt)/1000)+' с назад'):'подключение…'); s.textContent='Статус: '+t; }
 }
 
 // ----- месяцы -----
@@ -714,13 +716,16 @@ document.getElementById('doImport').addEventListener('click',function(){try{var 
 // ----- события: синхронизация -----
 document.getElementById('syncBadge').addEventListener('click',function(){updateSyncUI();document.getElementById('syncModal').classList.add('open');});
 document.getElementById('closeSync').addEventListener('click',function(){document.getElementById('syncModal').classList.remove('open');});
-document.getElementById('syncEnableBtn').addEventListener('click',function(){var v=normUrl(document.getElementById('syncUrlInput').value);
-  if(!v){alert('Вставьте URL базы данных.');return;}
+document.getElementById('syncEnableBtn').addEventListener('click',function(){
+  var v=normUrl(document.getElementById('syncUrlInput').value)||DEFAULT_DB;
   if(!/^https:\/\/([a-z0-9-]+\.firebaseio\.com|[a-z0-9-]+(?:-[a-z0-9]+)*\.firebasedatabase\.app)$/i.test(v)){alert('URL должен выглядеть как https://ВАШ-ПРОЕКТ-default-rtdb.firebaseio.com');return;}
-  syncUrl=v;syncRoom=(document.getElementById('syncRoomInput').value||'treker').trim()||'treker';
-  localStorage.setItem(SYNC_KEY,syncUrl);localStorage.setItem(ROOM_KEY,syncRoom);startSync();document.getElementById('syncModal').classList.remove('open');});
-document.getElementById('syncDisableBtn').addEventListener('click',function(){syncUrl='';localStorage.removeItem(SYNC_KEY);stopSync();updateSyncUI();});
-document.getElementById('syncNowBtn').addEventListener('click',function(){if(!syncUrl)return;pollOnce();});
+  syncUrl=v;
+  if(v===DEFAULT_DB){localStorage.removeItem(SYNC_KEY);}else{localStorage.setItem(SYNC_KEY,syncUrl);}
+  syncRoom=(document.getElementById('syncRoomInput').value||'treker').trim()||'treker';
+  localStorage.setItem(ROOM_KEY,syncRoom);
+  startSync();document.getElementById('syncModal').classList.remove('open');
+});
+document.getElementById('syncNowBtn').addEventListener('click',function(){pollOnce();});
 
 // ----- события: настройки -----
 document.getElementById('settingsBtn').addEventListener('click',function(){openCfg();});
