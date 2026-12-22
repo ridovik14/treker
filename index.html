@@ -321,7 +321,7 @@ body.light .modal .box{background:#ffffff}
   <h2>☁️ Общая синхронизация</h2>
   <p class="hint" style="margin:0 0 12px">Синхронизация включена <b>автоматически</b> — все, кто откроет эту ссылку, видят общие отметки.</p>
   <div class="field"><label>База данных (обычно менять не нужно)</label><input type="text" id="syncUrlInput" class="syncinput" placeholder="https://ваш-проект-default-rtdb.firebaseio.com"></div>
-  <div class="field"><label>Название комнаты (для разных команд)</label><input type="text" id="syncRoomInput" class="syncinput" placeholder="treker"></div>
+  <div class="field"><label>Название комнаты (для разных команд)</label><input type="text" id="syncRoomInput" class="syncinput" placeholder="tracker"></div>
   <div class="foot" style="margin-top:6px"><button class="btn primary" id="syncEnableBtn">Сохранить</button><button class="btn" id="syncNowBtn">↻ Обновить сейчас</button><button class="btn" id="closeSync">Готово</button></div>
   <div class="hint" id="syncStatus">Статус: …</div>
   <div class="steps"><b>Как это работает:</b><br>
@@ -399,7 +399,7 @@ function applyTheme(){ document.body.classList.toggle('light', theme==='light');
 var DEFAULT_DB='https://rido-98649-default-rtdb.firebaseio.com';
 function paramDb(){ try{ return (new URLSearchParams(location.search).get('db')||'').trim(); }catch(e){ return ''; } }
 var syncUrl=paramDb()||localStorage.getItem(SYNC_KEY)||DEFAULT_DB;
-var syncRoom=localStorage.getItem(ROOM_KEY)||'treker';
+var syncRoom=localStorage.getItem(ROOM_KEY)||'tracker';
 var pollTimer=null, pushTimer=null, lastSyncAt=0;
 function normUrl(u){return String(u||'').trim().replace(/\/+$/,'');}
 function roomKey(){return encodeURIComponent(syncRoom||'treker');}
@@ -721,7 +721,7 @@ document.getElementById('syncEnableBtn').addEventListener('click',function(){
   if(!/^https:\/\/([a-z0-9-]+\.firebaseio\.com|[a-z0-9-]+(?:-[a-z0-9]+)*\.firebasedatabase\.app)$/i.test(v)){alert('URL должен выглядеть как https://ВАШ-ПРОЕКТ-default-rtdb.firebaseio.com');return;}
   syncUrl=v;
   if(v===DEFAULT_DB){localStorage.removeItem(SYNC_KEY);}else{localStorage.setItem(SYNC_KEY,syncUrl);}
-  syncRoom=(document.getElementById('syncRoomInput').value||'treker').trim()||'treker';
+  syncRoom=(document.getElementById('syncRoomInput').value||'tracker').trim()||'tracker';
   localStorage.setItem(ROOM_KEY,syncRoom);
   startSync();document.getElementById('syncModal').classList.remove('open');
 });
